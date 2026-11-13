@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Suspense Account Detector — VisionQuantech</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:900px;margin:0 auto;padding:24px 16px;color:#111;line-height:1.5}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:20px;margin-top:28px}
+p.sub{color:#555;margin:0 0 20px}
+label{display:block;font-weight:600;margin:14px 0 4px}
+input[type=text],input[type=number],input[type=date],textarea,select{width:100%;padding:9px 10px;border:1px solid #bbb;border-radius:6px;font:inherit;box-sizing:border-box}
+textarea{min-height:90px}small{color:#666;font-weight:400}
+button{padding:10px 18px;border:0;border-radius:6px;background:#111;color:#fff;font:inherit;cursor:pointer;margin:12px 8px 0 0}
+button.secondary{background:#eee;color:#111}
+#status{color:#555;margin-top:10px}
+.card{border:1px solid #ddd;border-radius:8px;padding:14px 16px;margin:14px 0}
+.err{color:#b00020;white-space:pre-wrap}.note{color:#555;font-size:14px}
+.good{color:#0a6b2e}.bad{color:#b00020}.warn{color:#8a5a00}
+table{border-collapse:collapse;width:100%;margin:10px 0}th,td{border:1px solid #ddd;padding:6px 8px;text-align:left}th{background:#f4f4f4}td.num,th.num{text-align:right}
+.saved{border-top:1px solid #ddd;margin-top:24px;padding-top:8px}
+</style>
+</head>
+<body>
+<h1>Suspense Account Detector</h1>
+<p class="sub">Enter journal/ledger entries — the app detects entries parked in suspense (unmatched, unclassified, round-figure, aged over 90 days), ages them, quantifies total suspense exposure, and produces a clearance action list. Write-offs are never automatic: every write-off needs a written approval note. All figures come from your inputs.</p>
+
+<form id="f" onsubmit="calc();return false;">
+<label>As-of date * <input type="date" data-f="as_of" value="2026-11-13"></label>
+<label>Entries — one per line: <small>description, account, amount, date (YYYY-MM-DD), status (matched/unmatched/unclassified/suspense)</small>
+<textarea data-f="entries_text" placeholder="Unknown bank receipt, Suspense account, 25000, 2026-08-01, unmatched&#10;Vendor advance unclear, Advances, 50000, 2026-10-20, unclassified&#10;Office rent, Rent expense, 15000, 2026-11-01, matched"></textarea></label>
+<button type="submit">Detect suspense entries</button>
+<button type="button" class="secondary" onclick="loadSample()">Load sample</button>
+<button type="button" class="secondary" id="savebtn" style="display:none" onclick="save()">Save result</button>
+<button type="button" class="secondary" id="expbtn" style="display:none" onclick="expCSV()">Export CSV</button>
+</form>
+<p id="status"></p>
+<div id="out"></div>
+<script>
+function loadSample(){
+  document.querySelector('[data-f=entries_text]').value='Unknown bank receipt, Suspense account, 25000, 2026-08-01, unmatched\nVendor advance unclear, Advances, 50000, 2026-10-20, unclassified\nRound-figure adjustment, Suspense account, 10000, 2026-11-05, suspense\nOffice rent, Rent expense, 15000, 2026-11-01, matched\nOld unreconciled item, Suspense account, 7500, 2026-05-15, unmatched';
+  calc();
+}
+function bucket(age){return age<=30?'0-30 days':age<=60?'31-60 days':age<=90?'61-90 days':'over 90 days';}
+function detect(entries,asOf){
+  var flagged=[];
+  entries.forEach(function(e){
+    var d=new Date(e.date+'T00:00:00');var age=Math.max(0,Math.round((asOf-d)/86400000));
+    var reasons=[];
+    if(e.account.toLowerCase().indexOf('suspense')>=0)reasons.push('parked in a suspense account');
+    if(e.status==='unmatched'||e.status==='unclassified')reasons.push('status: '+e.status);
+    if(e.status==='suspense')reasons.push('status: suspense');
+    if(e.status!=='matched'&&e.amount>=10000&&e.amount%1000===0)reasons.push('round figure (Rs '+e.amount.toFixed(0)+')');
+    if(age>90)reasons.push('aged '+age+' days (>90)');
+    if(reasons.length)flagged.push({description:e.description,account:e.account,amount:e.amount,date:e.date,age_days:age,bucket:bucket(age),reasons:reasons});
+  });
+  flagged.sort(function(a,b){return b.age_days-a.age_days;});
+  var exposure=0;flagged.forEach(function(f){exposure+=f.amount;});
+  var buckets={'0-30 days':{count:0,amount:0},'31-60 days':{count:0,amount:0},'61-90 days':{count:0,amount:0},'over 90 days':{count:0,amount:0}};
+  flagged.forEach(function(f){buckets[f.bucket].count++;buckets[f.bucket].amount=Math.round((buckets[f.bucket].amount+f.amount)*100)/100;});
+  var over90=flagged.filter(function(f){return f.age_days>90;});
+  var over90amt=0;over90.forEach(function(f){over90amt+=f.amount;});
+  var actions=flagged.map(function(f){
+    if(f.age_days>90)return {description:f.description,amount:f.amount,action:'Match to the correct account, or write off ONLY with a written approval note — never auto-write-off.',priority:'high'};
+    if(f.reasons.join(' ').indexOf('round figure')>=0)return {description:f.description,amount:f.amount,action:'Verify the round figure against source documents, then match to the correct account.',priority:'medium'};
+    return {description:f.description,amount:f.amount,action:'Match to the correct account; if genuinely unidentifiable, escalate for approval before any write-off.',priority:'medium'};
+  });
+  return {title:'Suspense Account Detector — as of '+asOf.toISOString().slice(0,10),as_of:asOf.toISOString().slice(0,10),total_entries:entries.length,flagged:flagged,flagged_count:flagged.length,total_exposure:Math.round(exposure*100)/100,aged_over_90_count:over90.length,aged_over_90_amount:Math.round(over90amt*100)/100,buckets:buckets,actions:actions};
+}
+function calc(){
+  var asOfStr=document.querySelector('[data-f=as_of]').value;
+  var out=document.getElementById('out');
+  if(!asOfStr){out.innerHTML='<p class="err">Pick an as-of date.</p>';return;}
+  var asOf=new Date(asOfStr+'T00:00:00');
+  var entries=[];
+  var bad=null;
+  document.querySelector('[data-f=entries_text]').value.split(/\n/).forEach(function(line){
+    line=line.trim();if(!line)return;
+    var p=line.split(',').map(function(s){return s.trim();});
+    if(!p[0]||!p[3]||isNaN(Date.parse(p[3]))){bad='Bad line (need description, account, amount, valid YYYY-MM-DD date): '+line;return;}
+    entries.push({description:p[0],account:p[1]||'',amount:num(p[2]),date:p[3],status:(p[4]||'unmatched').toLowerCase()});
+  });
+  if(bad){out.innerHTML='<p class="err">'+esc(bad)+'</p>';return;}
+  if(!entries.length){out.innerHTML='<p class="err">Enter at least one entry.</p>';return;}
+  var r=detect(entries,asOf);
+  window._last=r;
+  var h='<div class="card"><h2>'+esc(r.title)+'</h2><p>Flagged <b>'+r.flagged_count+' of '+r.total_entries+'</b> entries &nbsp;|&nbsp; Total suspense exposure: <b>'+inr(r.total_exposure)+'</b> &nbsp;|&nbsp; Aged over 90 days: <b>'+r.aged_over_90_count+' entries, '+inr(r.aged_over_90_amount)+'</b></p>';
+  h+='<h3>Ageing buckets</h3><table><tr><th>Bucket</th><th class="num">Entries</th><th class="num">Amount</th></tr>'+Object.keys(r.buckets).map(function(b){return '<tr><td>'+esc(b)+'</td><td class="num">'+r.buckets[b].count+'</td><td class="num">'+inr(r.buckets[b].amount)+'</td></tr>';}).join('')+'</table>';
+  h+='<h3>Flagged entries</h3>';
+  if(r.flagged.length){h+='<table><tr><th>Entry</th><th>Account</th><th class="num">Amount</th><th>Date</th><th class="num">Age</th><th>Why flagged</th></tr>'+r.flagged.map(function(f){return '<tr><td>'+esc(f.description)+'</td><td>'+esc(f.account)+'</td><td class="num">'+inr(f.amount)+'</td><td>'+fmtDate(f.date)+'</td><td class="num">'+f.age_days+'d</td><td>'+esc(f.reasons.join('; '))+'</td></tr>';}).join('')+'</table>';}else{h+='<p class="good">No suspense entries detected.</p>';}
+  h+='<h3>Clearance action list</h3><ol>'+r.actions.map(function(a){return '<li><b>['+esc(a.priority)+']</b> '+esc(a.description)+' — '+inr(a.amount)+': '+esc(a.action)+'</li>';}).join('')+'</ol>';
+  h+='<p class="note"><b>Never auto-write-off:</b> this tool only lists actions. A write-off needs a written approval note from the authorised person.</p></div>';
+  out.innerHTML=h;
+  document.getElementById('savebtn').style.display='';document.getElementById('expbtn').style.display='';
+}
+function expCSV(){if(!window._last)return;var r=window._last;var lines=['Description,Account,Amount,Date,AgeDays,Reasons'].concat(r.flagged.map(function(f){return '"'+f.description.replace(/"/g,'""')+'","'+f.account.replace(/"/g,'""')+'",'+f.amount.toFixed(2)+','+f.date+','+f.age_days+',"'+f.reasons.join('; ').replace(/"/g,'""')+'"';})).concat(['','Total suspense exposure,'+r.total_exposure.toFixed(2)]);download('suspense-entries.csv',lines.join('\n'),'text/csv');}
+</script>
+
+<p id="status"></p>
+<div id="out"></div>
+<div class="saved"><h2>Saved results</h2><ul id="saved"></ul><p class="note">Saved results are stored in this browser (localStorage) and, when the local server is running, also on the server via Save.</p></div>
+<script>
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function inr(n){if(n==null||isNaN(n))return '—';return 'Rs '+Math.round(n).toLocaleString('en-IN');}
+function fmtDate(d){if(!d)return '—';var p=String(d).split('-');if(p.length!==3)return esc(d);var M=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];var mi=parseInt(p[1],10)-1;if(mi<0||mi>11)return esc(d);return esc(p[2])+'-'+M[mi]+'-'+esc(p[0]);}
+function num(v){var n=parseFloat(v);return isNaN(n)?0:n;}
+function download(name,text,mime){var b=new Blob([text],{type:mime||'text/plain'});var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;a.click();setTimeout(function(){URL.revokeObjectURL(a.href);},1000);}
+function collect(){var body={};document.querySelectorAll('[data-f]').forEach(function(el){if(el.type==='checkbox'){body[el.dataset.f]=el.checked;}else if(el.type==='number'){body[el.dataset.f]=el.value===''?'':Number(el.value);}else{body[el.dataset.f]=el.value;}});return body;}
+async function save(){if(!window._last)return;try{var r=await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({result:window._last})});var j=await r.json();if(r.ok){document.getElementById('status').textContent='Saved on server — id '+j.id;listServer();return;}}catch(e){}var k='vq_suspense-account-detector';var arr=[];try{arr=JSON.parse(localStorage.getItem(k)||'[]');}catch(e){}arr.push({id:Date.now().toString(36),title:window._last.title,result:window._last});localStorage.setItem(k,JSON.stringify(arr.slice(-100)));document.getElementById('status').textContent='Saved in this browser (localStorage).';listLocal();}
+async function listServer(){try{var r=await fetch('/api/items');var j=await r.json();if(j.items&&j.items.length){document.getElementById('saved').innerHTML=j.items.map(function(e){return '<li>'+esc(e.title)+' <a href="/api/export/'+e.id+'?fmt=md">md</a> <a href="/api/export/'+e.id+'?fmt=json">json</a> <button onclick="delid(\''+e.id+'\')">Delete</button></li>';}).join('');return;}}catch(e){}listLocal();}
+function listLocal(){var k='vq_suspense-account-detector';var arr=[];try{arr=JSON.parse(localStorage.getItem(k)||'[]');}catch(e){}document.getElementById('saved').innerHTML=arr.length?arr.slice().reverse().map(function(e){return '<li>'+esc(e.title)+' (browser-saved) <button onclick="delLocal(\''+e.id+'\')">Delete</button></li>';}).join(''):'<li>No saved results yet.</li>';}
+async function delid(id){await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});listServer();}
+function delLocal(id){var k='vq_suspense-account-detector';var arr=[];try{arr=JSON.parse(localStorage.getItem(k)||'[]');}catch(e){}localStorage.setItem(k,JSON.stringify(arr.filter(function(e){return e.id!==id; })));listLocal();}
+listServer();
+</script>
+</body>
+</html>
