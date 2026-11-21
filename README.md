@@ -1,5 +1,7 @@
 # Suspense Account Detector
 
+Built by [VisionQuantech](https://visionquantech.com) — AI agents, apps & tools for small businesses.
+
 Enter journal/ledger entries — detects entries parked in suspense (unmatched, unclassified, round-figure, aged over 90 days), ages them, quantifies total suspense exposure, and produces a clearance action list (match to account / write off with approval note — never auto-writes-off).
 
 ## Run
